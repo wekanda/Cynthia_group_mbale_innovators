@@ -27,6 +27,7 @@ app.get('/', (req, res) => {
 // Define API routes
 app.use('/api/auth', require('./auth.js'));
 app.use('/api/projects', require('./routes/projects'));
+app.use('/api/users', require('./routes/users'));
 
 const PORT = process.env.PORT || 5000;
 const HOST = process.env.HOST || '0.0.0.0';

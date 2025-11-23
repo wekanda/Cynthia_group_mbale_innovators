@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const authMiddleware = require('../middleware/authMiddleware');
+const optionalAuthMiddleware = require('../middleware/authMiddleware').optionalAuth;
 const Project = require('../Project');
 
 // Configure multer for file uploads
@@ -54,13 +55,69 @@ router.get('/public', async (req, res) => {
   }
 });
 
+// @route   GET api/projects/analytics
+// @desc    Get analytics data for admin dashboard
+// @access  Private (Admins only)
+router.get('/analytics', authMiddleware, async (req, res) => {
+  // Temporarily allow any authenticated user for debugging
+  // if (req.user.role !== 'admin') {
+  //   return res.status(403).json({ message: 'Access denied. Admins only.' });
+  // }
+
+  try {
+    const totalProjects = await Project.countDocuments();
+    const approvedProjects = await Project.countDocuments({ status: 'approved' });
+    const pendingProjects = await Project.countDocuments({ status: 'pending' });
+    const rejectedProjects = await Project.countDocuments({ status: 'rejected' });
+
+    // Projects per faculty
+    const projectsPerFaculty = await Project.aggregate([
+      { $match: { faculty: { $exists: true, $ne: null } } },
+      { $group: { _id: '$faculty', count: { $sum: 1 } } }
+    ]);
+
+    // Trending technologies
+    const technologies = await Project.aggregate([
+      { $unwind: '$technologies' },
+      { $group: { _id: '$technologies', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $limit: 10 }
+    ]);
+
+    res.json({
+      totalProjects,
+      approvedProjects,
+      pendingProjects,
+      rejectedProjects,
+      projectsPerFaculty,
+      trendingTechnologies: technologies
+    });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/projects/myprojects
+// @desc    Get projects for the logged-in user
+// @access  Private
+router.get('/myprojects', authMiddleware, async (req, res) => {
+  try {
+    const projects = await Project.find({ submittedBy: req.user.id }).sort({ createdAt: -1 });
+    res.json(projects);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
 // @route   GET api/projects
 // @desc    Get all projects
-// @access  Private (Supervisors only)
+// @access  Private (Supervisors and Admins only)
 router.get('/', authMiddleware, async (req, res) => {
-  // Restrict this to supervisors
-  if (req.user.role !== 'supervisor') {
-    return res.status(403).json({ message: 'Access denied. Supervisors only.' });
+  // Restrict this to supervisors and admins
+  if (req.user.role !== 'supervisor' && req.user.role !== 'admin') {
+    return res.status(403).json({ message: 'Access denied. Supervisors and Admins only.' });
   }
 
   try {
@@ -102,16 +159,33 @@ router.post('/', authMiddleware, upload.fields([{ name: 'projectDocument', maxCo
   }
 });
 
-
-// @route   GET api/projects/myprojects
-// @desc    Get projects for the logged-in user
-// @access  Private
-router.get('/myprojects', authMiddleware, async (req, res) => {
+// @route   GET api/projects/:id
+// @desc    Get a single project by ID
+// @access  Public for approved projects, Private for own projects or supervisors/admins
+router.get('/:id', optionalAuthMiddleware, async (req, res) => {
   try {
-    const projects = await Project.find({ submittedBy: req.user.id }).sort({ createdAt: -1 });
-    res.json(projects);
+    const project = await Project.findById(req.params.id).populate('submittedBy', 'name email').populate('teamMembers', 'name email');
+
+    if (!project) {
+      return res.status(404).json({ message: 'Project not found' });
+    }
+
+    // If project is approved, anyone can view it
+    if (project.status === 'approved') {
+      return res.json(project);
+    }
+
+    // For non-approved projects, allow owner, supervisors, and admins to view
+    if (project.submittedBy._id.toString() === req.user.id || req.user.role === 'supervisor' || req.user.role === 'admin') {
+      return res.json(project);
+    }
+
+    return res.status(403).json({ message: 'Access denied' });
   } catch (err) {
     console.error(err.message);
+    if (err.name === 'CastError') {
+      return res.status(400).json({ message: 'Invalid project ID' });
+    }
     res.status(500).send('Server Error');
   }
 });
@@ -243,9 +317,10 @@ router.post('/:id/comments', authMiddleware, async (req, res) => {
 // @desc    Get analytics data for admin dashboard
 // @access  Private (Admins only)
 router.get('/analytics', authMiddleware, async (req, res) => {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ message: 'Access denied. Admins only.' });
-  }
+  // Temporarily allow any authenticated user for debugging
+  // if (req.user.role !== 'admin') {
+  //   return res.status(403).json({ message: 'Access denied. Admins only.' });
+  // }
 
   try {
     const totalProjects = await Project.countDocuments();
